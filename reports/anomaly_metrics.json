@@ -1,0 +1,14 @@
+{
+  "rows": 10000,
+  "flagged_rows": 300,
+  "flagged_fraction": 0.03,
+  "contamination": 0.03,
+  "severity_counts": {
+    "CRITICAL": 50,
+    "HIGH": 150,
+    "MEDIUM": 100,
+    "NONE": 9700
+  },
+  "score_semantics": "Isolation Forest decision score; lower values indicate more unusual patterns and are not failure probabilities.",
+  "validation_status": "In-sample descriptive counts only; no ground-truth anomaly labels."
+}
