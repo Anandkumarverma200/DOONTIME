@@ -101,7 +101,7 @@ Deployment is not automatic.
 
 At the final implementation stage:
 
-- Backend suite: 32 tests passed.
+- Backend suite: 36 tests passed.
 - ML suite: 12 tests passed.
 - Frontend lint: passed.
 - Frontend production build: passed.

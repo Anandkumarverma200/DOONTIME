@@ -21,7 +21,7 @@ Start from the project root.
    python -m pip install -r backend\requirements.txt
    python -m pip install -r ml_engine\requirements.txt
    Set-Location .\frontend
-   npm install
+   npm ci
    Set-Location ..
    ```
 
@@ -51,6 +51,7 @@ npm run build
 ## Documentation
 
 - [Phase 1–6 project findings and setup](docs/dataset_analysis.md)
+- [Phase 6 MySQL final verification](docs/phase6_final_verification.md)
 - [Phase 7 frontend](docs/phase7_frontend.md)
 - [Phase 8 ML integration](docs/phase8_integration.md)
 - [Phase 9 maintenance](docs/phase9_maintenance.md)
