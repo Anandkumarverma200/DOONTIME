@@ -1,12 +1,20 @@
 """Automatic work-order creation and status management."""
 
+import logging
 from typing import Any
 from uuid import uuid4
 
 from backend.services.errors import ApiError
 
+LOGGER = logging.getLogger(__name__)
+
 
 VALID_WORK_ORDER_STATUSES = {"pending", "in_progress", "completed"}
+VALID_WORK_ORDER_TRANSITIONS = {
+    "pending": {"in_progress"},
+    "in_progress": {"completed"},
+    "completed": set(),
+}
 
 
 def recommend_action(risk_category: str) -> str:
@@ -45,8 +53,6 @@ def generate_work_order(
         "created_at": prediction["created_at"],
         "updated_at": prediction["created_at"],
     }
-    if not repository.add_work_order(work_order):
-        return None
     return work_order
 
 
@@ -65,6 +71,16 @@ def update_work_order(
             400,
             "invalid_status",
             "status must be pending, in_progress, or completed.",
+        )
+    current = repository.get_work_order(work_order_id)
+    if current is None:
+        raise ApiError(404, "work_order_not_found", "Work order was not found.")
+    current_status = current["status"]
+    if status not in VALID_WORK_ORDER_TRANSITIONS.get(current_status, set()):
+        raise ApiError(
+            400,
+            "invalid_transition",
+            f"Work order status cannot change from {current_status} to {status}.",
         )
     work_order = repository.update_work_order(work_order_id, status, updated_at)
     if work_order is None:

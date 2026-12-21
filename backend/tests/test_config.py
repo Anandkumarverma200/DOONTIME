@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+
+from mysql.connector.errors import Error as MySQLError
 
 from backend.config import AuthConfig, DatabaseConfig, MaintenanceConfig
 
@@ -44,6 +47,28 @@ class ConfigurationTests(unittest.TestCase):
             MaintenanceConfig.from_env(
                 {"DOONTIME_WORK_ORDER_THRESHOLD": "1.5"}
             )
+
+    def test_admin_bootstrap_masks_mysql_1045_error(self):
+        from backend.create_admin import main
+
+        error = MySQLError("access denied with credentials")
+        error.errno = 1045
+        environment = {
+            "DOONTIME_DB_USER": "doontime_app",
+            "DOONTIME_DB_PASSWORD": "test-password",
+            "DOONTIME_AUTH_SECRET": "test-only-secret-that-is-at-least-32-bytes",
+        }
+        with patch.dict("os.environ", environment, clear=True):
+            with patch(
+                "backend.create_admin.MySQLRepository",
+                side_effect=error,
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "MySQL authentication failed \\(error 1045\\)",
+                ) as raised:
+                    main()
+        self.assertNotIn("test-password", str(raised.exception))
 
 
 if __name__ == "__main__":

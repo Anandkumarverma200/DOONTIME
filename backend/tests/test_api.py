@@ -1,10 +1,15 @@
 import unittest
 from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
 
 from backend.app import create_app
 from backend.config import AuthConfig, MaintenanceConfig
 from backend.services.auth_service import create_user
+from backend.services.auth_service import AuthManager
+from backend.services.errors import ApiError
+from itsdangerous import SignatureExpired
 from backend.services.repository import InMemoryRepository
+from backend.services.machine_service import record_sensor_reading
 
 
 SAMPLE_READING = {
@@ -58,6 +63,29 @@ class MachineApiTests(unittest.TestCase):
         self.assertEqual(response.json["storage"], "in-memory, non-persistent")
         self.assertEqual(response.json["database"], "connected")
         self.assertEqual(response.json["ml_predictions"], "integrated")
+
+    def test_configured_cors_origin_and_security_headers_are_added(self):
+        with patch.dict(
+            "os.environ",
+            {"DOONTIME_ALLOWED_ORIGINS": "http://127.0.0.1:5173"},
+        ):
+            app = create_app(
+                repository=self.repository,
+                auth_config=AuthConfig("test-only-secret-key-with-at-least-32-bytes", 3600),
+            )
+            app.config["TESTING"] = True
+            client = app.test_client()
+            response = client.get(
+                "/api/v1/health",
+                headers={"Origin": "http://127.0.0.1:5173"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.headers["Access-Control-Allow-Origin"],
+            "http://127.0.0.1:5173",
+        )
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
 
     def test_health_returns_unavailable_when_repository_is_unreachable(self):
         self.repository.ping = lambda: False
@@ -245,6 +273,77 @@ class MachineApiTests(unittest.TestCase):
         self.assertEqual(bad_login.status_code, 401)
         self.assertEqual(response.status_code, 401)
 
+    def test_inactive_account_cannot_login_or_use_existing_token(self):
+        inactive_email = "inactive@example.com"
+        create_user(
+            self.repository,
+            inactive_email,
+            "inactive-user-password-123",
+            role="operator",
+        )
+        inactive_login = self.client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": inactive_email,
+                "password": "inactive-user-password-123",
+            },
+        )
+        inactive_token = inactive_login.json["access_token"]
+        inactive_user = self.repository.get_user_by_email(inactive_email)
+        inactive_user["is_active"] = False
+        inactive_user_id = inactive_user["user_id"]
+        self.repository._users_by_id[inactive_user_id] = inactive_user
+
+        protected = self.client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {inactive_token}"},
+        )
+
+        self.assertEqual(inactive_login.status_code, 200)
+        self.assertEqual(protected.status_code, 401)
+        self.assertEqual(protected.json["error"]["code"], "invalid_token")
+
+    def test_missing_and_invalid_bearer_tokens_are_rejected(self):
+        missing = self.client.get("/api/v1/machines")
+        invalid = self.client.get(
+            "/api/v1/machines",
+            headers={"Authorization": "Bearer invalid-token"},
+        )
+
+        self.assertEqual(missing.status_code, 401)
+        self.assertEqual(missing.json["error"]["code"], "authentication_required")
+        self.assertEqual(invalid.status_code, 401)
+
+    def test_expired_bearer_token_is_rejected(self):
+        auth_manager = AuthManager(
+            AuthConfig("test-expiration-secret-key-32-plus-bytes", 1)
+        )
+        user = self.repository.get_user_by_email("admin@example.com")
+        token = auth_manager.issue_token(user)
+        with patch.object(
+            auth_manager._serializer,
+            "loads",
+            side_effect=SignatureExpired("Token has expired."),
+        ):
+            with self.assertRaises(ApiError) as raised:
+                auth_manager.user_from_token(self.repository, token)
+
+        self.assertEqual(raised.exception.status_code, 401)
+        self.assertEqual(raised.exception.code, "invalid_token")
+
+    def test_duplicate_user_creation_is_rejected(self):
+        duplicate = self.client.post(
+            "/api/v1/users",
+            json={
+                "email": "admin@example.com",
+                "password": "another-valid-password-123",
+            },
+            headers=self.auth_headers,
+        )
+
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(duplicate.json["error"]["code"], "user_exists")
+
     def test_analytics_summary_model_metrics_and_csv_require_authentication(self):
         summary = self.client.get(
             "/api/v1/analytics/summary",
@@ -304,6 +403,66 @@ class MachineApiTests(unittest.TestCase):
         self.assertEqual(work_orders.status_code, 200)
         self.assertEqual(len(work_orders.json["items"]), 1)
 
+    def test_concurrent_readings_create_only_one_unresolved_work_order(self):
+        self.register_machine()
+
+        def submit_reading(_):
+            return record_sensor_reading(
+                self.repository,
+                "M001",
+                SAMPLE_READING,
+                work_order_threshold=0.0,
+            )
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            results = list(executor.map(submit_reading, range(12)))
+
+        work_orders = self.repository.list_work_orders()
+        predictions = self.repository.list_predictions()
+        anomalies = self.repository.list_anomalies()
+        readings = self.repository.list_readings("M001", 500)
+
+        self.assertEqual(len(readings), 12)
+        self.assertEqual(len(predictions), 12)
+        self.assertEqual(len(anomalies), 12)
+        self.assertEqual(len(work_orders), 1)
+        self.assertEqual(
+            sum(result["work_order"] is not None for result in results),
+            1,
+        )
+
+    def test_completed_work_order_does_not_block_future_work_order(self):
+        self.register_machine()
+
+        first = record_sensor_reading(
+            self.repository,
+            "M001",
+            SAMPLE_READING,
+            work_order_threshold=0.0,
+        )
+        work_order_id = first["work_order"]["work_order_id"]
+        self.repository.update_work_order(
+            work_order_id,
+            "in_progress",
+            "2026-12-21T00:00:00.000Z",
+        )
+        self.repository.update_work_order(
+            work_order_id,
+            "completed",
+            "2026-12-21T00:01:00.000Z",
+        )
+
+        second = record_sensor_reading(
+            self.repository,
+            "M001",
+            SAMPLE_READING,
+            work_order_threshold=0.0,
+        )
+
+        self.assertIsNotNone(first["work_order"])
+        self.assertIsNotNone(second["work_order"])
+        self.assertEqual(len(self.repository.list_work_orders()), 2)
+
     def test_work_order_status_can_transition_to_completed(self):
         app = create_app(
             repository=self.repository,
@@ -338,12 +497,114 @@ class MachineApiTests(unittest.TestCase):
             json={"status": "closed"},
             headers=self.auth_headers,
         )
+        invalid_transition = client.patch(
+            f"/api/v1/work-orders/{work_order_id}",
+            json={"status": "pending"},
+            headers=self.auth_headers,
+        )
 
         self.assertEqual(started.status_code, 200)
         self.assertEqual(started.json["status"], "in_progress")
         self.assertEqual(completed.status_code, 200)
         self.assertEqual(completed.json["status"], "completed")
         self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(invalid.json["error"]["code"], "invalid_status")
+        self.assertEqual(invalid_transition.status_code, 400)
+        self.assertEqual(invalid_transition.json["error"]["code"], "invalid_transition")
+
+    def test_pending_cannot_skip_directly_to_completed(self):
+        app = create_app(
+            repository=self.repository,
+            auth_config=AuthConfig(
+                "test-only-secret-key-with-at-least-32-bytes",
+                3600,
+            ),
+            maintenance_config=MaintenanceConfig(work_order_threshold=0.0),
+        )
+        app.config["TESTING"] = True
+        client = app.test_client()
+        self.register_machine()
+        reading = client.post(
+            "/api/v1/machines/M001/readings",
+            json=SAMPLE_READING,
+            headers=self.auth_headers,
+        )
+        work_order_id = reading.json["work_order"]["work_order_id"]
+
+        response = client.patch(
+            f"/api/v1/work-orders/{work_order_id}",
+            json={"status": "completed"},
+            headers=self.auth_headers,
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json["error"]["code"], "invalid_transition")
+        self.assertIn("pending", response.json["error"]["message"])
+        self.assertIn("completed", response.json["error"]["message"])
+
+    def test_completed_work_order_cannot_be_reopened_or_reset(self):
+        app = create_app(
+            repository=self.repository,
+            auth_config=AuthConfig(
+                "test-only-secret-key-with-at-least-32-bytes",
+                3600,
+            ),
+            maintenance_config=MaintenanceConfig(work_order_threshold=0.0),
+        )
+        app.config["TESTING"] = True
+        client = app.test_client()
+        self.register_machine()
+        reading = client.post(
+            "/api/v1/machines/M001/readings",
+            json=SAMPLE_READING,
+            headers=self.auth_headers,
+        )
+        work_order_id = reading.json["work_order"]["work_order_id"]
+        client.patch(
+            f"/api/v1/work-orders/{work_order_id}",
+            json={"status": "in_progress"},
+            headers=self.auth_headers,
+        )
+        client.patch(
+            f"/api/v1/work-orders/{work_order_id}",
+            json={"status": "completed"},
+            headers=self.auth_headers,
+        )
+
+        reopened = client.patch(
+            f"/api/v1/work-orders/{work_order_id}",
+            json={"status": "in_progress"},
+            headers=self.auth_headers,
+        )
+        reset = client.patch(
+            f"/api/v1/work-orders/{work_order_id}",
+            json={"status": "pending"},
+            headers=self.auth_headers,
+        )
+
+        self.assertEqual(reopened.status_code, 400)
+        self.assertEqual(reopened.json["error"]["code"], "invalid_transition")
+        self.assertEqual(reset.status_code, 400)
+        self.assertEqual(reset.json["error"]["code"], "invalid_transition")
+
+    def test_missing_work_order_returns_not_found(self):
+        response = self.client.patch(
+            "/api/v1/work-orders/00000000-0000-0000-0000-000000000000",
+            json={"status": "in_progress"},
+            headers=self.auth_headers,
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json["error"]["code"], "work_order_not_found")
+
+    def test_work_order_update_requires_authentication(self):
+        response = self.client.patch(
+            "/api/v1/work-orders/00000000-0000-0000-0000-000000000000",
+            json={"status": "in_progress"},
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json["error"]["code"], "authentication_required")
 
     def test_application_does_not_fall_back_to_volatile_storage(self):
         with patch.dict("os.environ", {}, clear=True):

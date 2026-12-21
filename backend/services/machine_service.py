@@ -127,7 +127,6 @@ def record_sensor_reading(
         "type": product_type,
         **sensor_values,
     }
-    repository.add_reading(machine_id, reading)
     analysis = analyze_reading(reading)
     prediction = {
         "prediction_id": str(uuid4()),
@@ -141,13 +140,18 @@ def record_sensor_reading(
         "detected_at": reading["recorded_at"],
         **analysis["anomaly"],
     }
-    repository.add_prediction(prediction)
-    repository.add_anomaly(anomaly)
     work_order = generate_work_order(
         repository,
         machine_id,
         prediction,
         work_order_threshold,
+    )
+    work_order = repository.record_analysis_transaction(
+        machine_id,
+        reading,
+        prediction,
+        anomaly,
+        work_order,
     )
     return {
         **reading,

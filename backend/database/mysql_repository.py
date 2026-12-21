@@ -1,6 +1,7 @@
 """MySQL implementation of the machine, reading, and user repositories."""
 
 import logging
+import json
 from decimal import Decimal
 from typing import Any, Optional, Sequence
 from uuid import uuid4
@@ -203,8 +204,6 @@ class MySQLRepository:
         )
 
     def add_anomaly(self, anomaly: dict[str, Any]) -> None:
-        import json
-
         self._write(
             """
             INSERT INTO anomalies (
@@ -222,6 +221,122 @@ class MySQLRepository:
                 anomaly["recommended_action"],
             ),
         )
+
+    def record_analysis_transaction(
+        self,
+        machine_id: str,
+        reading: dict[str, Any],
+        prediction: dict[str, Any],
+        anomaly: dict[str, Any],
+        work_order: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        connection = self._get_connection()
+        cursor = connection.cursor()
+        persisted_work_order = None
+        try:
+            cursor.execute(
+                "SELECT machine_id FROM machines WHERE machine_id = %s FOR UPDATE",
+                (machine_id,),
+            )
+            if cursor.fetchone() is None:
+                raise KeyError(machine_id)
+
+            cursor.execute(
+                """
+                INSERT INTO sensor_readings (
+                  reading_id, machine_id, product_type, air_temperature_k,
+                  process_temperature_k, rotational_speed_rpm, torque_nm,
+                  tool_wear_min, data_source
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    reading["reading_id"],
+                    machine_id,
+                    reading["type"],
+                    reading["air_temperature_k"],
+                    reading["process_temperature_k"],
+                    reading["rotational_speed_rpm"],
+                    reading["torque_nm"],
+                    reading["tool_wear_min"],
+                    reading["data_source"],
+                ),
+            )
+            cursor.execute(
+                """
+                INSERT INTO predictions (
+                  prediction_id, reading_id, model_version, risk_score, risk_category
+                ) VALUES (%s, %s, %s, %s, %s)
+                """,
+                (
+                    prediction["prediction_id"],
+                    prediction["reading_id"],
+                    prediction["model_version"],
+                    prediction["risk_score"],
+                    prediction["risk_category"],
+                ),
+            )
+            cursor.execute(
+                """
+                INSERT INTO anomalies (
+                  anomaly_id, reading_id, anomaly_score, is_anomaly, severity,
+                  range_flags, recommended_action
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    anomaly["anomaly_id"],
+                    anomaly["reading_id"],
+                    anomaly["anomaly_score"],
+                    anomaly["is_anomaly"],
+                    anomaly["severity"],
+                    json.dumps(anomaly["range_flags"]),
+                    anomaly["recommended_action"],
+                ),
+            )
+
+            if work_order is not None:
+                cursor.execute(
+                    """
+                    SELECT work_order_id
+                    FROM maintenance_work_orders
+                    WHERE machine_id = %s AND status != 'completed'
+                    LIMIT 1
+                    FOR UPDATE
+                    """,
+                    (machine_id,),
+                )
+                unresolved = cursor.fetchone()
+                if unresolved is None:
+                    cursor.execute(
+                        """
+                        INSERT INTO maintenance_work_orders (
+                          work_order_id, machine_id, prediction_id, failure_probability,
+                          risk_level, problem_description, recommended_action, status
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            work_order["work_order_id"],
+                            work_order["machine_id"],
+                            work_order["prediction_id"],
+                            work_order["failure_probability"],
+                            work_order["risk_level"],
+                            work_order["problem_description"],
+                            work_order["recommended_action"],
+                            work_order["status"],
+                        ),
+                    )
+                    persisted_work_order = work_order.copy()
+
+            connection.commit()
+            return persisted_work_order
+        except mysql.connector.Error:
+            connection.rollback()
+            raise
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            cursor.close()
+            connection.close()
 
     def add_work_order(self, work_order: dict[str, Any]) -> bool:
         unresolved = self._query(
@@ -275,6 +390,22 @@ class MySQLRepository:
             parameters,
         )
 
+    def get_work_order(
+        self,
+        work_order_id: str,
+    ) -> dict[str, Any] | None:
+        return self._query(
+            """
+            SELECT work_order_id, machine_id, prediction_id,
+                   failure_probability, risk_level, problem_description,
+                   recommended_action, status, created_at, updated_at
+            FROM maintenance_work_orders
+            WHERE work_order_id = %s
+            """,
+            (work_order_id,),
+            fetch_one=True,
+        )
+
     def update_work_order(
         self,
         work_order_id: str,
@@ -283,7 +414,7 @@ class MySQLRepository:
     ) -> dict[str, Any] | None:
         existing = self._query(
             """
-            SELECT work_order_id
+            SELECT work_order_id, status
             FROM maintenance_work_orders
             WHERE work_order_id = %s
             """,
@@ -291,6 +422,13 @@ class MySQLRepository:
             fetch_one=True,
         )
         if existing is None:
+            return None
+        current_status = existing["status"]
+        allowed = (
+            (current_status == "pending" and status == "in_progress")
+            or (current_status == "in_progress" and status == "completed")
+        )
+        if not allowed:
             return None
         self._write(
             "UPDATE maintenance_work_orders SET status = %s WHERE work_order_id = %s",

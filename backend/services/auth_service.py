@@ -1,5 +1,6 @@
 """Password hashing, signed bearer tokens, and authenticated route helpers."""
 
+import logging
 from functools import wraps
 import re
 from typing import Any, Callable
@@ -11,6 +12,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from backend.config import AuthConfig
 from backend.services.errors import ApiError
+
+LOGGER = logging.getLogger(__name__)
 
 
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -98,6 +101,7 @@ class AuthManager:
         password_hash = user["password_hash"] if user else DUMMY_PASSWORD_HASH
         password_matches = check_password_hash(password_hash, password)
         if not user or not user["is_active"] or not password_matches:
+            LOGGER.warning("Authentication failed for email=%s", normalized_email)
             raise ApiError(401, "invalid_credentials", "Email or password is incorrect.")
         token = self.issue_token(user)
         return public_user(user), token

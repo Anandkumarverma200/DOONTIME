@@ -6,6 +6,7 @@ import random
 import csv
 import io
 import json
+import logging
 from pathlib import Path
 from werkzeug.exceptions import BadRequest, UnsupportedMediaType
 
@@ -25,6 +26,8 @@ from backend.services.machine_service import (
 )
 from backend.services.maintenance_service import list_work_orders, update_work_order
 from ml_engine.preprocessing import DEFAULT_DATASET_PATH, load_dataset
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _json_object() -> dict:
@@ -298,6 +301,11 @@ def create_v1_blueprint(
             work_order_id,
             payload.get("status"),
             timestamp_now(),
+        )
+        LOGGER.info(
+            "Work order updated work_order_id=%s status=%s",
+            work_order_id,
+            work_order["status"],
         )
         return jsonify(work_order)
 

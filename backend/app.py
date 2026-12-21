@@ -1,6 +1,10 @@
 """Flask application factory for the DO0NTIME REST API."""
 
+import logging
+import os
+
 from flask import Flask
+from flask import request
 from werkzeug.exceptions import HTTPException, InternalServerError
 
 from backend.config import AuthConfig, DatabaseConfig, MaintenanceConfig
@@ -18,6 +22,37 @@ def create_app(
 ) -> Flask:
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
+    app.config["PROPAGATE_EXCEPTIONS"] = False
+    logging.basicConfig(
+        level=os.environ.get("DOONTIME_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    allowed_origins = {
+        origin.strip()
+        for origin in os.environ.get("DOONTIME_ALLOWED_ORIGINS", "").split(",")
+        if origin.strip()
+    }
+
+    @app.after_request
+    def add_security_headers(response):
+        origin = request.headers.get("Origin")
+        if origin and origin in allowed_origins:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Vary"] = "Origin"
+            response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+
+    @app.before_request
+    def log_request():
+        app.logger.info(
+            "API request started method=%s path=%s",
+            request.method,
+            request.path,
+        )
+
     if repository is None:
         repository = MySQLRepository(
             database_config if database_config is not None else DatabaseConfig.from_env()
@@ -49,6 +84,7 @@ def create_app(
 
     @app.errorhandler(InternalServerError)
     def handle_internal_server_error(error: InternalServerError):
+        app.logger.exception("Unhandled internal server error path=%s", request.path)
         return {
             "error": {
                 "code": "internal_server_error",

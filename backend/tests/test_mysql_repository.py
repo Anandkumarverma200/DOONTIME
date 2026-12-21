@@ -14,6 +14,7 @@ class FakeCursor:
 
     def execute(self, sql, parameters=()):
         self.connection.statements.append((sql, parameters))
+        self.one = None
         if sql.startswith("SELECT machine_id"):
             self.one = {
                 "machine_id": "M001",
@@ -104,6 +105,73 @@ class MySQLRepositoryTests(unittest.TestCase):
     def test_mysql_settings_require_password_without_revealing_it(self):
         with self.assertRaisesRegex(RuntimeError, "DOONTIME_DB_PASSWORD"):
             DatabaseConfig.from_env({"DOONTIME_DB_USER": "doontime_app"})
+
+    def test_atomic_analysis_transaction_locks_machine_and_commits(self):
+        repository, connection = self.make_repository()
+        reading = {
+            "reading_id": "reading-1",
+            "type": "L",
+            "air_temperature_k": 300.0,
+            "process_temperature_k": 310.0,
+            "rotational_speed_rpm": 1500.0,
+            "torque_nm": 40.0,
+            "tool_wear_min": 100.0,
+            "data_source": "simulated",
+        }
+        prediction = {
+            "prediction_id": "prediction-1",
+            "reading_id": "reading-1",
+            "model_version": "test-model",
+            "risk_score": 0.9,
+            "risk_category": "CRITICAL",
+        }
+        anomaly = {
+            "anomaly_id": "anomaly-1",
+            "reading_id": "reading-1",
+            "anomaly_score": -0.1,
+            "is_anomaly": True,
+            "severity": "HIGH",
+            "range_flags": ["Tool wear [min]"],
+            "recommended_action": "Inspect the machine.",
+        }
+        work_order = {
+            "work_order_id": "work-order-1",
+            "machine_id": "M001",
+            "prediction_id": "prediction-1",
+            "failure_probability": 0.9,
+            "risk_level": "CRITICAL",
+            "problem_description": "Test",
+            "recommended_action": "Inspect",
+            "status": "pending",
+        }
+
+        persisted = repository.record_analysis_transaction(
+            "M001",
+            reading,
+            prediction,
+            anomaly,
+            work_order,
+        )
+
+        self.assertIsNotNone(persisted)
+        self.assertTrue(connection.committed)
+        sql = [statement[0] for statement in connection.statements]
+        self.assertIn(
+            "SELECT machine_id FROM machines WHERE machine_id = %s FOR UPDATE",
+            sql,
+        )
+        self.assertEqual(
+            sum("INSERT INTO sensor_readings" in statement for statement in sql),
+            1,
+        )
+        self.assertEqual(
+            sum("INSERT INTO predictions" in statement for statement in sql),
+            1,
+        )
+        self.assertEqual(
+            sum("INSERT INTO anomalies" in statement for statement in sql),
+            1,
+        )
 
 
 if __name__ == "__main__":

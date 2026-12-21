@@ -71,6 +71,33 @@ class InMemoryRepository:
                     return
             raise KeyError(reading_id)
 
+    def record_analysis_transaction(
+        self,
+        machine_id: str,
+        reading: dict[str, Any],
+        prediction: dict[str, Any],
+        anomaly: dict[str, Any],
+        work_order: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            if machine_id not in self._machines:
+                raise KeyError(machine_id)
+
+            unresolved = any(
+                item["machine_id"] == machine_id and item["status"] != "completed"
+                for item in self._work_orders.values()
+            )
+            persisted_work_order = None
+            if work_order is not None and not unresolved:
+                persisted_work_order = work_order.copy()
+
+            self._readings[machine_id].append(reading.copy())
+            self._predictions.setdefault(machine_id, []).append(prediction.copy())
+            self._anomalies.setdefault(machine_id, []).append(anomaly.copy())
+            if persisted_work_order is not None:
+                self._work_orders[persisted_work_order["work_order_id"]] = persisted_work_order
+            return persisted_work_order
+
     def list_predictions(self, machine_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock:
             if machine_id is not None:
@@ -115,6 +142,11 @@ class InMemoryRepository:
             ]
             return sorted(items, key=lambda item: item["created_at"], reverse=True)
 
+    def get_work_order(self, work_order_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            work_order = self._work_orders.get(work_order_id)
+            return work_order.copy() if work_order else None
+
     def update_work_order(
         self,
         work_order_id: str,
@@ -124,6 +156,13 @@ class InMemoryRepository:
         with self._lock:
             work_order = self._work_orders.get(work_order_id)
             if work_order is None:
+                return None
+            current_status = work_order["status"]
+            allowed = (
+                (current_status == "pending" and status == "in_progress")
+                or (current_status == "in_progress" and status == "completed")
+            )
+            if not allowed:
                 return None
             work_order["status"] = status
             work_order["updated_at"] = updated_at
