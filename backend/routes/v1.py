@@ -71,39 +71,20 @@ def create_v1_blueprint(
         )
 
     def analytics_summary():
+        counts = repository.analytics_counts()
         machines = list_machines(repository)
-        predictions = repository.list_predictions(limit=500)
-        anomalies = repository.list_anomalies(limit=500)
-        work_orders = list_work_orders(repository) or []
         machine_readings = []
         for machine in machines:
-            readings = list_readings(repository, machine["machine_id"], 500)
-            machine_readings.extend(readings)
-        active_work_orders = sum(
-            item["status"] != "completed" for item in work_orders
-        )
-        anomaly_count = sum(
-            bool(item.get("is_anomaly")) for item in anomalies
-        )
-        critical_predictions = sum(
-            item.get("risk_category") == "CRITICAL" for item in predictions
-        )
+            readings = list_readings(repository, machine["machine_id"], 1)
+            if readings:
+                machine_readings.append(readings[0])
         latest_readings = sorted(
             machine_readings,
             key=lambda item: item.get("recorded_at", ""),
             reverse=True,
-        )[:20]
+        )
         return {
-            "registered_machines": len(machines),
-            "sensor_readings": len(machine_readings),
-            "predictions": len(predictions),
-            "critical_predictions": critical_predictions,
-            "anomalies": anomaly_count,
-            "work_orders": len(work_orders),
-            "active_work_orders": active_work_orders,
-            "completed_work_orders": sum(
-                item["status"] == "completed" for item in work_orders
-            ),
+            **counts,
             "latest_readings": latest_readings,
         }
 

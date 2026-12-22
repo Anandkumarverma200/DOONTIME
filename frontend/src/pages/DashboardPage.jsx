@@ -1,10 +1,20 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import MetricCard from '../components/MetricCard'
 import PageHeader from '../components/PageHeader'
 import { EmptyState, NoticeState } from '../components/NoticeState'
 import TemperatureChart from '../components/TemperatureChart'
 import { api } from '../services/api'
+
+const SUMMARY_COUNT_FIELDS = [
+  'registered_machines',
+  'sensor_readings',
+  'predictions',
+  'critical_predictions',
+  'work_orders',
+  'active_work_orders',
+  'completed_work_orders',
+]
 
 function formatDate(value) {
   if (!value) return '—'
@@ -14,52 +24,204 @@ function formatDate(value) {
     : date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
+function normalizeSummary(response) {
+  if (!response || typeof response !== 'object' || Array.isArray(response)) {
+    throw new Error('The API returned an invalid analytics summary.')
+  }
+
+  const counts = {}
+  const missingFields = []
+  for (const field of SUMMARY_COUNT_FIELDS) {
+    const value = response[field]
+    if (Number.isSafeInteger(value) && value >= 0) {
+      counts[field] = value
+    } else {
+      counts[field] = null
+      missingFields.push(field)
+    }
+  }
+
+  const latestReadings = Array.isArray(response.latest_readings)
+    ? response.latest_readings
+    : null
+  if (latestReadings === null) missingFields.push('latest_readings')
+
+  return {
+    counts,
+    latestReadings,
+    warning: missingFields.length
+      ? `Some analytics data is missing or invalid: ${missingFields.join(', ')}.`
+      : '',
+  }
+}
+
+function formatCount(value, requestStatus) {
+  if (Number.isSafeInteger(value) && value >= 0) return value.toLocaleString()
+  return requestStatus === 'loading' ? '…' : 'N/A'
+}
+
+function getReadiness(requestStatus, count) {
+  if (requestStatus === 'loading') return count === null ? 'CHECKING' : 'DEGRADED'
+  if (requestStatus === 'error') return count === null ? 'UNAVAILABLE' : 'DEGRADED'
+  if (!Number.isSafeInteger(count) || count < 0) return 'UNAVAILABLE'
+  return count > 0 ? 'READY' : 'DEGRADED'
+}
+
+function getReadinessDetail(status, count, requestStatus, readyMessage, emptyMessage) {
+  if (status === 'READY') return readyMessage(count)
+  if (status === 'DEGRADED' && requestStatus !== 'ready') {
+    return 'Showing the last valid result while the API request is unavailable.'
+  }
+  if (status === 'DEGRADED' && count === 0) return emptyMessage
+  if (status === 'CHECKING') return 'Waiting for an API response.'
+  return 'No valid API response is available.'
+}
+
+function ReadinessRow({ label, detail, status }) {
+  const statusClass = status.toLowerCase()
+  return (
+    <div className="readiness-row">
+      <span className={`readiness-indicator ${statusClass}`} />
+      <span><strong>{label}</strong><small>{detail}</small></span>
+      <span className={`readiness-state ${statusClass}-text`}>{status}</span>
+    </div>
+  )
+}
+
+function createRequestState() {
+  return { status: 'loading', data: null, error: '' }
+}
+
 export default function DashboardPage() {
-  const [data, setData] = useState({ machines: [], latestReadings: [], workOrders: [] })
-  const [status, setStatus] = useState('loading')
-  const [error, setError] = useState('')
+  const [summaryState, setSummaryState] = useState(createRequestState)
+  const [machinesState, setMachinesState] = useState(createRequestState)
   const [refreshKey, setRefreshKey] = useState(0)
 
   useEffect(() => {
     let active = true
-    async function loadDashboard() {
-      setStatus('loading')
-      setError('')
-      try {
-        const response = await api.machines()
-        const machines = response.items
-        if (!Array.isArray(machines)) throw new Error('The API returned an invalid machine list.')
-        const latestReadings = await Promise.all(
-          machines.map(async (machine) => {
-            const result = await api.readings(machine.machine_id, 1)
-            if (!Array.isArray(result.items)) {
-              throw new Error(`The API returned invalid readings for ${machine.machine_id}.`)
-            }
-            return { machine, reading: result.items[0] || null }
-          }),
-        )
-        const workOrderResponse = await api.workOrders()
-        if (!Array.isArray(workOrderResponse.items)) {
-          throw new Error('The API returned an invalid work-order list.')
+    api.analyticsSummary()
+      .then((response) => {
+        const data = normalizeSummary(response)
+        if (active) setSummaryState({ status: 'ready', data, error: '' })
+      })
+      .catch((loadError) => {
+        if (active) {
+          setSummaryState((current) => ({
+            ...current,
+            status: 'error',
+            error: loadError.message,
+          }))
         }
-        if (!active) return
-        setData({ machines, latestReadings, workOrders: workOrderResponse.items })
-        setStatus('ready')
-      } catch (loadError) {
-        if (!active) return
-        setError(loadError.message)
-        setStatus('error')
-      }
+      })
+
+    api.machines()
+      .then((response) => {
+        if (!Array.isArray(response.items)) {
+          throw new Error('The API returned an invalid machine list.')
+        }
+        if (active) setMachinesState({ status: 'ready', data: response.items, error: '' })
+      })
+      .catch((loadError) => {
+        if (active) {
+          setMachinesState((current) => ({
+            ...current,
+            status: 'error',
+            error: loadError.message,
+          }))
+        }
+      })
+
+    return () => {
+      active = false
     }
-    loadDashboard()
-    return () => { active = false }
   }, [refreshKey])
 
-  const reporting = data.latestReadings.filter(({ reading }) => reading)
-  const chartReadings = reporting.slice(0, 12)
-  const activeWorkOrders = data.workOrders.filter(
-    (workOrder) => workOrder.status !== 'completed',
-  ).length
+  function refreshDashboard() {
+    setSummaryState((current) => ({ ...current, status: 'loading', error: '' }))
+    setMachinesState((current) => ({ ...current, status: 'loading', error: '' }))
+    setRefreshKey((key) => key + 1)
+  }
+
+  const summary = summaryState.data
+  const machines = machinesState.data
+  const summaryCounts = summary?.counts
+  const machineCount = machines !== null
+    ? machines.length
+    : summaryCounts?.registered_machines ?? null
+  const machineCountStatus = machines !== null
+    ? machinesState.status
+    : summaryState.status
+
+  const latestReadings = summary?.latestReadings ?? null
+  const readingsByMachine = useMemo(() => {
+    const result = new Map()
+    for (const reading of latestReadings ?? []) {
+      if (
+        reading &&
+        typeof reading.machine_id === 'string' &&
+        !result.has(reading.machine_id)
+      ) {
+        result.set(reading.machine_id, reading)
+      }
+    }
+    return result
+  }, [latestReadings])
+
+  const chartReadings = [...readingsByMachine.values()].slice(0, 12).reverse()
+  const machineRows = machines !== null
+    ? machines.map((machine) => ({
+        machine,
+        reading: readingsByMachine.get(machine.machine_id) ?? null,
+      }))
+    : chartReadings.map((reading) => ({
+        machine: { machine_id: reading.machine_id, name: reading.machine_id },
+        reading,
+      }))
+
+  const readiness = [
+    {
+      label: 'Machine registry',
+      count: machineCount,
+      requestStatus: machinesState.status,
+      readyMessage: (count) => `${count.toLocaleString()} machine${count === 1 ? '' : 's'} reported by the API.`,
+      emptyMessage: 'The registry API responded, but no machines are registered.',
+    },
+    {
+      label: 'Sensor readings',
+      count: summaryCounts?.sensor_readings ?? null,
+      requestStatus: summaryState.status,
+      readyMessage: (count) => `${count.toLocaleString()} stored readings reported.`,
+      emptyMessage: 'The analytics API responded, but no readings are stored.',
+    },
+    {
+      label: 'Failure predictions',
+      count: summaryCounts?.predictions ?? null,
+      requestStatus: summaryState.status,
+      readyMessage: (count) => `${count.toLocaleString()} prediction results reported.`,
+      emptyMessage: 'The analytics API responded, but no predictions are stored.',
+    },
+    {
+      label: 'Maintenance workflow',
+      count: summaryCounts?.work_orders ?? null,
+      requestStatus: summaryState.status,
+      readyMessage: (count) => `${count.toLocaleString()} work orders reported.`,
+      emptyMessage: 'The analytics API responded, but no work orders are stored.',
+    },
+  ].map((item) => ({
+    ...item,
+    status: getReadiness(item.requestStatus, item.count),
+  }))
+
+  const readinessStatuses = readiness.map((item) => item.status)
+  const overallReadiness = readinessStatuses.includes('UNAVAILABLE')
+    ? 'UNAVAILABLE'
+    : readinessStatuses.includes('CHECKING')
+      ? 'CHECKING'
+      : readinessStatuses.includes('DEGRADED')
+        ? 'DEGRADED'
+        : 'READY'
+
+  const summaryNotice = summaryState.error || summary?.warning
 
   return (
     <>
@@ -71,50 +233,71 @@ export default function DashboardPage() {
           <button
             className="button button-secondary"
             type="button"
-            onClick={() => setRefreshKey((key) => key + 1)}
-            disabled={status === 'loading'}
+            onClick={refreshDashboard}
+            disabled={summaryState.status === 'loading' || machinesState.status === 'loading'}
           >
-            <span className={status === 'loading' ? 'spin-icon' : ''}>↻</span>
+            <span className={summaryState.status === 'loading' || machinesState.status === 'loading' ? 'spin-icon' : ''}>↻</span>
             Refresh data
           </button>
         }
       />
 
-      {status === 'error' && (
-        <NoticeState title="Dashboard data could not be loaded" tone="error">
-          {error}
+      {summaryNotice && (
+        <NoticeState
+          title={summaryState.status === 'error' ? 'Analytics summary unavailable' : 'Some dashboard data is unavailable'}
+          tone="error"
+        >
+          {summaryNotice}
+        </NoticeState>
+      )}
+      {machinesState.error && (
+        <NoticeState title="Machine list unavailable" tone="error">
+          {machinesState.error}
         </NoticeState>
       )}
 
       <section className="metrics-grid" aria-label="Operational metrics">
         <MetricCard
-          label="Registered machines"
-          value={status === 'ready' ? data.machines.length.toLocaleString() : '—'}
-          detail="From the authenticated machine registry"
+          label="Total machines"
+          value={formatCount(machineCount, machineCountStatus)}
+          detail="Current machine registry"
           icon="M"
           tone="blue"
         />
         <MetricCard
-          label="Machines reporting"
-          value={status === 'ready' ? reporting.length.toLocaleString() : '—'}
-          detail="At least one recorded sensor reading"
+          label="Total sensor readings"
+          value={formatCount(summaryCounts?.sensor_readings ?? null, summaryState.status)}
+          detail="All stored sensor observations"
           icon="S"
           tone="green"
         />
         <MetricCard
-          label="Failure predictions"
-          value="LIVE"
-          detail="Latest model results are available through the API"
+          label="Total predictions"
+          value={formatCount(summaryCounts?.predictions ?? null, summaryState.status)}
+          detail="Stored model results"
           icon="AI"
           tone="violet"
         />
         <MetricCard
+          label="Critical predictions"
+          value={formatCount(summaryCounts?.critical_predictions ?? null, summaryState.status)}
+          detail="Predictions classified as critical"
+          icon="!"
+          tone="red"
+        />
+        <MetricCard
           label="Active work orders"
-          value={status === 'ready' ? activeWorkOrders.toLocaleString() : '—'}
+          value={formatCount(summaryCounts?.active_work_orders ?? null, summaryState.status)}
           detail="Pending or in-progress maintenance"
           icon="WO"
           tone="amber"
-          unavailable
+        />
+        <MetricCard
+          label="Completed work orders"
+          value={formatCount(summaryCounts?.completed_work_orders ?? null, summaryState.status)}
+          detail="Completed maintenance work"
+          icon="✓"
+          tone="green"
         />
       </section>
 
@@ -125,27 +308,35 @@ export default function DashboardPage() {
               <p className="eyebrow">SENSOR SNAPSHOT</p>
               <h2>Latest temperature readings</h2>
             </div>
-            <span className="panel-period">Latest per machine · Kelvin</span>
+            <span className="panel-period">Recent machine sample · Kelvin</span>
           </div>
-          {status === 'loading' ? (
+          {summaryState.status === 'loading' && !summary ? (
             <div className="chart-placeholder"><span className="spinner" />Loading readings…</div>
+          ) : latestReadings === null ? (
+            <NoticeState title="Reading snapshot unavailable" tone="error">
+              The analytics response did not include a valid recent-reading sample.
+            </NoticeState>
           ) : chartReadings.length ? (
             <div className="temperature-chart">
               <TemperatureChart
-                readings={chartReadings.map(({ reading }) => reading)}
-                machineLabels={chartReadings.map(({ machine }) => machine.machine_id)}
+                readings={chartReadings}
+                machineLabels={chartReadings.map((reading) => reading.machine_id)}
               />
             </div>
           ) : (
             <EmptyState
-              title={status === 'ready' && !data.machines.length ? 'No machines registered' : 'No sensor readings yet'}
+              title={summaryCounts?.sensor_readings === 0 ? 'No sensor readings yet' : 'No recent readings in sample'}
               icon="⌁"
             >
-              Register a machine and submit a labeled reading to populate this chart.
+              {summaryCounts?.sensor_readings === 0
+                ? 'Register a machine and submit a labeled reading to populate this chart.'
+                : 'The API reports stored readings, but none were included in the recent chart sample.'}
             </EmptyState>
           )}
           {chartReadings.length > 0 && (
-            <p className="chart-caption">Showing actual latest readings from {chartReadings.length} machine{chartReadings.length === 1 ? '' : 's'}.</p>
+            <p className="chart-caption">
+              Showing the latest available readings for {chartReadings.length} machine{chartReadings.length === 1 ? '' : 's'}.
+            </p>
           )}
         </article>
 
@@ -155,29 +346,25 @@ export default function DashboardPage() {
               <p className="eyebrow">SYSTEM READINESS</p>
               <h2>Integration status</h2>
             </div>
-            <span className="readiness-icon">✓</span>
+            <span className={`readiness-state ${overallReadiness.toLowerCase()}-text`}>
+              {overallReadiness}
+            </span>
           </div>
           <div className="readiness-list">
-            <div className="readiness-row">
-              <span className="readiness-indicator ready" />
-              <span><strong>Machine registry</strong><small>Connected to authenticated API</small></span>
-              <span className="readiness-state">READY</span>
-            </div>
-            <div className="readiness-row">
-              <span className="readiness-indicator ready" />
-              <span><strong>Sensor ingestion</strong><small>Recorded readings only</small></span>
-              <span className="readiness-state">READY</span>
-            </div>
-            <div className="readiness-row">
-              <span className="readiness-indicator ready" />
-              <span><strong>AI predictions</strong><small>Random Forest and anomaly results stored</small></span>
-              <span className="readiness-state">READY</span>
-            </div>
-            <div className="readiness-row">
-              <span className="readiness-indicator ready" />
-              <span><strong>Maintenance workflow</strong><small>Automatic creation and status updates</small></span>
-              <span className="readiness-state">READY</span>
-            </div>
+            {readiness.map((item) => (
+              <ReadinessRow
+                key={item.label}
+                label={item.label}
+                status={item.status}
+                detail={getReadinessDetail(
+                  item.status,
+                  item.count,
+                  item.requestStatus,
+                  item.readyMessage,
+                  item.emptyMessage,
+                )}
+              />
+            ))}
           </div>
           <Link className="panel-link" to="/machines">Open machine monitoring <span>→</span></Link>
         </article>
@@ -191,37 +378,46 @@ export default function DashboardPage() {
           </div>
           <Link className="panel-link panel-link-inline" to="/machines">View all <span>→</span></Link>
         </div>
-        {status === 'loading' ? (
+        {machinesState.status === 'loading' && machines === null ? (
           <div className="table-loading"><span className="spinner" />Loading registered machines…</div>
-        ) : data.machines.length ? (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr><th>Machine</th><th>Latest signal</th><th>Data source</th><th>Last recorded</th><th /></tr>
-              </thead>
-              <tbody>
-                {data.latestReadings.slice(0, 6).map(({ machine, reading }) => (
-                  <tr key={machine.machine_id}>
-                    <td>
-                      <span className="machine-cell">
-                        <span className="machine-avatar">M</span>
-                        <span><strong>{machine.name}</strong><small>{machine.machine_id}</small></span>
-                      </span>
-                    </td>
-                    <td>{reading ? `${Number(reading.air_temperature_k).toFixed(1)} K / ${Number(reading.process_temperature_k).toFixed(1)} K` : <span className="muted">No readings</span>}</td>
-                    <td>{reading ? <span className={`source-pill source-${reading.data_source}`}>{reading.data_source}</span> : '—'}</td>
-                    <td>{reading ? formatDate(reading.recorded_at) : '—'}</td>
-                    <td><Link className="table-action" to={`/machines/${encodeURIComponent(machine.machine_id)}`}>Details →</Link></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : status === 'ready' ? (
+        ) : machineRows.length ? (
+          <>
+            {machines === null && (
+              <p className="chart-caption">Showing only machines in the recent reading sample; the full registry is unavailable.</p>
+            )}
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Machine</th><th>Latest signal</th><th>Data source</th><th>Last recorded</th><th /></tr>
+                </thead>
+                <tbody>
+                  {machineRows.slice(0, 6).map(({ machine, reading }) => (
+                    <tr key={machine.machine_id}>
+                      <td>
+                        <span className="machine-cell">
+                          <span className="machine-avatar">M</span>
+                          <span><strong>{machine.name}</strong><small>{machine.machine_id}</small></span>
+                        </span>
+                      </td>
+                      <td>{reading ? `${Number(reading.air_temperature_k).toFixed(1)} K / ${Number(reading.process_temperature_k).toFixed(1)} K` : <span className="muted">No reading in recent sample</span>}</td>
+                      <td>{reading ? <span className={`source-pill source-${reading.data_source}`}>{reading.data_source}</span> : '—'}</td>
+                      <td>{reading ? formatDate(reading.recorded_at) : '—'}</td>
+                      <td><Link className="table-action" to={`/machines/${encodeURIComponent(machine.machine_id)}`}>Details →</Link></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : machinesState.status === 'ready' ? (
           <EmptyState title="Your machine list is empty" icon="M">
             Add equipment in Machine monitoring. This dashboard will display registered machines and their actual readings.
           </EmptyState>
-        ) : null}
+        ) : (
+          <EmptyState title="Machine data is unavailable" icon="M">
+            The machine registry request failed and there are no recent readings to show.
+          </EmptyState>
+        )}
       </section>
     </>
   )

@@ -15,7 +15,18 @@ class FakeCursor:
     def execute(self, sql, parameters=()):
         self.connection.statements.append((sql, parameters))
         self.one = None
-        if sql.startswith("SELECT machine_id"):
+        if "AS registered_machines" in sql:
+            self.one = {
+                "registered_machines": 2,
+                "sensor_readings": 501,
+                "predictions": 502,
+                "critical_predictions": 12,
+                "anomalies": 8,
+                "work_orders": 7,
+                "active_work_orders": 4,
+                "completed_work_orders": 3,
+            }
+        elif sql.startswith("SELECT machine_id"):
             self.one = {
                 "machine_id": "M001",
                 "name": "Press 1",
@@ -101,6 +112,23 @@ class MySQLRepositoryTests(unittest.TestCase):
             ),
             connection.statements,
         )
+
+    def test_analytics_counts_use_exact_database_aggregates(self):
+        repository, connection = self.make_repository()
+
+        counts = repository.analytics_counts()
+
+        self.assertEqual(counts["registered_machines"], 2)
+        self.assertEqual(counts["sensor_readings"], 501)
+        self.assertEqual(counts["predictions"], 502)
+        self.assertEqual(counts["critical_predictions"], 12)
+        self.assertEqual(counts["active_work_orders"], 4)
+        self.assertEqual(counts["completed_work_orders"], 3)
+        query = connection.statements[-1][0]
+        self.assertIn("COUNT(*) FROM sensor_readings", query)
+        self.assertIn("COUNT(*) FROM predictions", query)
+        self.assertIn("COUNT(*) FROM maintenance_work_orders", query)
+        self.assertTrue(connection.closed)
 
     def test_mysql_settings_require_password_without_revealing_it(self):
         with self.assertRaisesRegex(RuntimeError, "DOONTIME_DB_PASSWORD"):

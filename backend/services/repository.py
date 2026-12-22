@@ -24,6 +24,39 @@ class InMemoryRepository:
     def ping(self) -> bool:
         return True
 
+    def analytics_counts(self) -> dict[str, int]:
+        with self._lock:
+            predictions = [
+                prediction
+                for items in self._predictions.values()
+                for prediction in items
+            ]
+            anomalies = [
+                anomaly
+                for items in self._anomalies.values()
+                for anomaly in items
+            ]
+            work_orders = list(self._work_orders.values())
+            completed_work_orders = sum(
+                item["status"] == "completed" for item in work_orders
+            )
+            return {
+                "registered_machines": len(self._machines),
+                "sensor_readings": sum(
+                    len(items) for items in self._readings.values()
+                ),
+                "predictions": len(predictions),
+                "critical_predictions": sum(
+                    item.get("risk_category") == "CRITICAL" for item in predictions
+                ),
+                "anomalies": sum(
+                    bool(item.get("is_anomaly")) for item in anomalies
+                ),
+                "work_orders": len(work_orders),
+                "active_work_orders": len(work_orders) - completed_work_orders,
+                "completed_work_orders": completed_work_orders,
+            }
+
     def list_machines(self) -> list[dict[str, Any]]:
         with self._lock:
             return [machine.copy() for machine in self._machines.values()]

@@ -1,5 +1,6 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
+const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
 const TOKEN_KEY = 'doontime.accessToken'
+const REQUEST_TIMEOUT_MS = 15_000
 
 export class ApiError extends Error {
   constructor(message, status, code = 'request_failed') {
@@ -22,42 +23,62 @@ export function clearAccessToken() {
   sessionStorage.removeItem(TOKEN_KEY)
 }
 
+async function fetchWithTimeout(url, options) {
+  const controller = new AbortController()
+  let timedOut = false
+  const timeoutId = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, REQUEST_TIMEOUT_MS)
+
+  try {
+    return await fetch(url, { ...options, signal: controller.signal })
+  } catch {
+    if (timedOut) {
+      throw new ApiError('The API request timed out. Try again.', 0, 'timeout')
+    }
+    throw new ApiError(
+      'Cannot reach the DO0NTIME API. Check the backend connection and try again.',
+      0,
+      'network_error',
+    )
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
+function handleUnauthorized(path, status) {
+  if (status === 401 && path !== '/auth/login') {
+    clearAccessToken()
+    window.dispatchEvent(new Event('doontime:unauthorized'))
+  }
+}
+
+async function readJsonBody(response) {
+  const contentType = response.headers.get('content-type') || ''
+  return contentType.includes('application/json') ? response.json() : null
+}
+
 async function request(path, options = {}) {
   const headers = new Headers(options.headers || {})
   if (options.body !== undefined) headers.set('Content-Type', 'application/json')
   const token = getAccessToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
 
-  let response
-  try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...options,
-      headers,
-    })
-  } catch {
-    throw new ApiError(
-      'Cannot reach the DO0NTIME API. Check the backend connection and try again.',
-      0,
-      'network_error',
-    )
-  }
-
-  const contentType = response.headers.get('content-type') || ''
-  const body = contentType.includes('application/json')
-    ? await response.json()
-    : null
+  const response = await fetchWithTimeout(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers,
+  })
   if (!response.ok) {
-    if (response.status === 401 && path !== '/auth/login') {
-      clearAccessToken()
-      window.dispatchEvent(new Event('doontime:unauthorized'))
-    }
+    handleUnauthorized(path, response.status)
+    const body = await readJsonBody(response)
     throw new ApiError(
       body?.error?.message || `The API request failed (${response.status}).`,
       response.status,
       body?.error?.code,
     )
   }
-  return body
+  return readJsonBody(response)
 }
 
 async function download(path, filename) {
@@ -65,8 +86,16 @@ async function download(path, filename) {
   const headers = new Headers()
   if (token) headers.set('Authorization', `Bearer ${token}`)
   try {
-    const response = await fetch(`${API_BASE_URL}${path}`, { headers })
-    if (!response.ok) throw new ApiError('The report could not be downloaded.', response.status)
+    const response = await fetchWithTimeout(`${API_BASE_URL}${path}`, { headers })
+    if (!response.ok) {
+      handleUnauthorized(path, response.status)
+      const body = await readJsonBody(response)
+      throw new ApiError(
+        body?.error?.message || 'The report could not be downloaded.',
+        response.status,
+        body?.error?.code,
+      )
+    }
     const blob = await response.blob()
     const url = window.URL.createObjectURL(blob)
     const anchor = document.createElement('a')

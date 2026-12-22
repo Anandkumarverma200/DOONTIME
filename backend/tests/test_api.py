@@ -369,6 +369,93 @@ class MachineApiTests(unittest.TestCase):
         self.assertIn("work_order_id", report.text)
         self.assertEqual(denied.status_code, 401)
 
+    def test_analytics_summary_counts_are_not_limited_to_recent_result_limits(self):
+        self.register_machine()
+        with self.repository._lock:
+            self.repository._readings["M001"] = [
+                {
+                    "reading_id": f"reading-{index}",
+                    "machine_id": "M001",
+                    "recorded_at": f"2026-01-01T00:{index % 60:02d}:00Z",
+                }
+                for index in range(501)
+            ]
+            self.repository._predictions["M001"] = [
+                {
+                    "prediction_id": f"prediction-{index}",
+                    "risk_category": "CRITICAL",
+                }
+                for index in range(501)
+            ]
+            self.repository._anomalies["M001"] = [
+                {"is_anomaly": index % 2 == 0}
+                for index in range(501)
+            ]
+            self.repository._work_orders = {
+                "work-order-pending": {
+                    "status": "pending",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                "work-order-progress": {
+                    "status": "in_progress",
+                    "created_at": "2026-01-01T00:01:00Z",
+                },
+                "work-order-completed": {
+                    "status": "completed",
+                    "created_at": "2026-01-01T00:02:00Z",
+                },
+            }
+
+        response = self.client.get(
+            "/api/v1/analytics/summary",
+            headers=self.auth_headers,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["registered_machines"], 1)
+        self.assertEqual(response.json["sensor_readings"], 501)
+        self.assertEqual(response.json["predictions"], 501)
+        self.assertEqual(response.json["critical_predictions"], 501)
+        self.assertEqual(response.json["anomalies"], 251)
+        self.assertEqual(response.json["work_orders"], 3)
+        self.assertEqual(response.json["active_work_orders"], 2)
+        self.assertEqual(response.json["completed_work_orders"], 1)
+
+    def test_analytics_summary_keeps_latest_reading_for_each_machine(self):
+        self.register_machine("M001")
+        self.register_machine("M002")
+        with self.repository._lock:
+            self.repository._readings["M001"] = [
+                {
+                    "reading_id": "M001-old",
+                    "machine_id": "M001",
+                    "recorded_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "reading_id": "M001-latest",
+                    "machine_id": "M001",
+                    "recorded_at": "2026-01-01T00:02:00Z",
+                },
+            ]
+            self.repository._readings["M002"] = [
+                {
+                    "reading_id": "M002-latest",
+                    "machine_id": "M002",
+                    "recorded_at": "2026-01-01T00:01:00Z",
+                },
+            ]
+
+        response = self.client.get(
+            "/api/v1/analytics/summary",
+            headers=self.auth_headers,
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [item["reading_id"] for item in response.json["latest_readings"]],
+            ["M001-latest", "M002-latest"],
+        )
+
     def test_work_order_is_created_automatically_and_prevents_duplicates(self):
         app = create_app(
             repository=self.repository,

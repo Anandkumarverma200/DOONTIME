@@ -76,6 +76,26 @@ class MySQLRepository:
             if connection is not None:
                 connection.close()
 
+    def analytics_counts(self) -> dict[str, int]:
+        return self._query(
+            """
+            SELECT
+              (SELECT COUNT(*) FROM machines) AS registered_machines,
+              (SELECT COUNT(*) FROM sensor_readings) AS sensor_readings,
+              (SELECT COUNT(*) FROM predictions) AS predictions,
+              (SELECT COUNT(*) FROM predictions
+                WHERE risk_category = 'CRITICAL') AS critical_predictions,
+              (SELECT COUNT(*) FROM anomalies
+                WHERE is_anomaly = TRUE) AS anomalies,
+              (SELECT COUNT(*) FROM maintenance_work_orders) AS work_orders,
+              (SELECT COUNT(*) FROM maintenance_work_orders
+                WHERE status != 'completed') AS active_work_orders,
+              (SELECT COUNT(*) FROM maintenance_work_orders
+                WHERE status = 'completed') AS completed_work_orders
+            """,
+            fetch_one=True,
+        )
+
     def _query(
         self,
         sql: str,

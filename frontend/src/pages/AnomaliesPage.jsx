@@ -35,13 +35,19 @@ export default function AnomaliesPage() {
     return () => { active = false }
   }, [refreshKey])
 
+  function refreshAnomalies() {
+    setStatus('loading')
+    setError('')
+    setRefreshKey((key) => key + 1)
+  }
+
   return (
     <>
       <PageHeader
         eyebrow="OPERATING BEHAVIOR"
         title="Anomaly detection"
         description="Unusual operating patterns identified separately from failure risk."
-        actions={<button className="button button-secondary" type="button" onClick={() => setRefreshKey((key) => key + 1)} disabled={status === 'loading'}>↻ Refresh</button>}
+        actions={<button className="button button-secondary" type="button" onClick={refreshAnomalies} disabled={status === 'loading'}>↻ Refresh</button>}
       />
       <NoticeState title="Anomaly is not failure prediction" tone="neutral">
         Isolation Forest flags unusual sensor patterns. It does not estimate failure probability or provide confirmed real-world anomalies.

@@ -81,8 +81,9 @@ The bootstrap now:
 
 6. **Global analytics reading count is capped per machine**
    - Location: `analytics_summary()` in `backend/routes/v1.py`
-   - Effect: machines with more than 500 readings contribute only 500 observations to the summary
+   - Effect at audit time: machines with more than 500 readings contributed only 500 observations to the summary
    - Severity: medium
+   - Status: fixed in the Phase 11.2 dashboard remediation. Aggregate totals now use exact repository counts; the dashboard preview returns the latest stored reading per machine.
 
 7. **MySQL repository test coverage is a fake-adapter test**
    - Location: `backend/tests/test_mysql_repository.py`

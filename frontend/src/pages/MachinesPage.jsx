@@ -17,6 +17,7 @@ export default function MachinesPage() {
   const [name, setName] = useState('')
   const [machineId, setMachineId] = useState('')
   const [creating, setCreating] = useState(false)
+  const [successMessage, setSuccessMessage] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
 
   useEffect(() => {
@@ -42,17 +43,26 @@ export default function MachinesPage() {
   async function handleCreate(event) {
     event.preventDefault()
     setError('')
+    setSuccessMessage('')
     setCreating(true)
     try {
       await api.createMachine({ machine_id: machineId.trim(), name: name.trim() })
       setMachineId('')
       setName('')
+      setSuccessMessage('Machine registered successfully.')
+      setStatus('loading')
       setRefreshKey((key) => key + 1)
     } catch (createError) {
       setError(createError.message)
     } finally {
       setCreating(false)
     }
+  }
+
+  function refreshMachines() {
+    setStatus('loading')
+    setError('')
+    setRefreshKey((key) => key + 1)
   }
 
   return (
@@ -63,9 +73,10 @@ export default function MachinesPage() {
         description="Manage registered machines and inspect their recorded sensor history."
       />
       <NoticeState title="Live sensor streaming is not enabled" tone="neutral">
-        This phase displays readings already stored by the API. Automatic simulated updates are part of the later integration phase.
+        Live sensor telemetry is not connected. Open a machine to generate clearly labeled simulated readings or review readings already stored by the API.
       </NoticeState>
       {error && <NoticeState title="Machine operation failed" tone="error">{error}</NoticeState>}
+      {successMessage && <NoticeState title="Machine registered" tone="success">{successMessage}</NoticeState>}
 
       <section className="panel registration-panel">
         <div className="panel-heading">
@@ -82,6 +93,8 @@ export default function MachinesPage() {
               value={machineId}
               onChange={(event) => setMachineId(event.target.value)}
               maxLength={64}
+              pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+              title="Start with a letter or digit; use only letters, digits, periods, underscores, or hyphens."
               placeholder="e.g. M001"
               required
             />
@@ -108,7 +121,7 @@ export default function MachinesPage() {
             <p className="eyebrow">REGISTERED EQUIPMENT</p>
             <h2>Machine list <span className="count-chip">{machines.length}</span></h2>
           </div>
-          <button className="button button-secondary button-small" type="button" onClick={() => setRefreshKey((key) => key + 1)} disabled={status === 'loading'}>
+          <button className="button button-secondary button-small" type="button" onClick={refreshMachines} disabled={status === 'loading' || creating}>
             ↻ Refresh
           </button>
         </div>
@@ -117,7 +130,7 @@ export default function MachinesPage() {
         ) : machines.length ? (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Machine</th><th>Registration date</th><th>Monitoring status</th><th /></tr></thead>
+              <thead><tr><th>Machine</th><th>Registration date</th><th>Registry status</th><th /></tr></thead>
               <tbody>
                 {machines.map((machine) => (
                   <tr key={machine.machine_id}>
@@ -128,7 +141,7 @@ export default function MachinesPage() {
                       </span>
                     </td>
                     <td>{formatDate(machine.created_at)}</td>
-                    <td><span className="status-pill status-neutral">Awaiting sensor data</span></td>
+                    <td><span className="status-pill status-neutral">Registered</span></td>
                     <td><Link className="table-action" to={`/machines/${encodeURIComponent(machine.machine_id)}`}>View readings →</Link></td>
                   </tr>
                 ))}

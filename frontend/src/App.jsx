@@ -20,11 +20,11 @@ function RouteLoading() {
 }
 
 function ProtectedRoutes() {
-  const { user, checkingSession } = useAuth()
+  const { user, checkingSession, sessionStatus } = useAuth()
   if (checkingSession) {
     return <div className="auth-loading"><span className="spinner" />Verifying session…</div>
   }
-  if (!user) return <Navigate to="/login" replace />
+  if (sessionStatus !== 'authenticated' || !user) return <Navigate to="/login" replace />
   return (
     <Suspense fallback={<RouteLoading />}>
       <Routes>
@@ -44,13 +44,48 @@ function ProtectedRoutes() {
 }
 
 function AppRoutes() {
-  const { user, checkingSession } = useAuth()
+  const {
+    checkingSession,
+    logout,
+    retrySessionValidation,
+    sessionError,
+    sessionStatus,
+  } = useAuth()
+  if (checkingSession) {
+    return <div className="auth-loading"><span className="spinner" />Verifying session…</div>
+  }
+  if (sessionStatus === 'unavailable') {
+    return (
+      <main className="auth-loading">
+        <section>
+          <h1>Service temporarily unavailable</h1>
+          <p role="alert">
+            {sessionError || 'The service could not validate your session. Your session is saved; retry when the service is available.'}
+          </p>
+          <button
+            className="button button-primary"
+            type="button"
+            onClick={retrySessionValidation}
+          >
+            Retry session validation
+          </button>
+          <button
+            className="button button-secondary"
+            type="button"
+            onClick={logout}
+          >
+            Sign out
+          </button>
+        </section>
+      </main>
+    )
+  }
   return (
     <BrowserRouter>
       <Routes>
         <Route
           path="/login"
-          element={checkingSession ? <div className="auth-loading"><span className="spinner" />Verifying session…</div> : user ? <Navigate to="/" replace /> : <Suspense fallback={<RouteLoading />}><LoginPage /></Suspense>}
+          element={<Suspense fallback={<RouteLoading />}><LoginPage /></Suspense>}
         />
         <Route path="/*" element={<ProtectedRoutes />} />
       </Routes>

@@ -4,6 +4,7 @@ import PageHeader from '../components/PageHeader'
 import { EmptyState, NoticeState } from '../components/NoticeState'
 import TemperatureChart from '../components/TemperatureChart'
 import { api } from '../services/api'
+import { createSimulationScheduler } from './simulation-scheduler.js'
 
 const sensorMetrics = [
   ['Air temperature', 'air_temperature_k', 'K'],
@@ -24,7 +25,31 @@ export default function MachineDetailPage() {
   const [result, setResult] = useState({ requestKey: '', status: 'loading', machine: null, readings: [], error: '' })
   const [refreshKey, setRefreshKey] = useState(0)
   const [simulating, setSimulating] = useState(false)
-  const [simulationError, setSimulationError] = useState('')
+  const [simulationRequestPending, setSimulationRequestPending] = useState(false)
+  const [simulationNotice, setSimulationNotice] = useState(null)
+  const [simulationScheduler] = useState(() =>
+    createSimulationScheduler({
+      intervalMs: 5000,
+      request: () => api.simulateReading(machineId),
+      onPending: setSimulationRequestPending,
+      onSuccess: () => {
+        setSimulationNotice({
+          tone: 'success',
+          title: 'Simulated reading recorded',
+          message: 'Machine history is being refreshed.',
+        })
+        setRefreshKey((key) => key + 1)
+      },
+      onError: (error, { periodic }) => {
+        setSimulationNotice({
+          tone: 'error',
+          title: 'Simulation could not run',
+          message: error.message,
+        })
+        if (periodic) setSimulating(false)
+      },
+    }),
+  )
   const requestKey = `${machineId}:${refreshKey}`
 
   useEffect(() => {
@@ -59,28 +84,37 @@ export default function MachineDetailPage() {
   const chartReadings = [...readings].reverse()
 
   useEffect(() => {
-    if (!simulating) return undefined
-    const intervalId = window.setInterval(async () => {
-      try {
-        await api.simulateReading(machineId)
-        setSimulationError('')
-        setRefreshKey((key) => key + 1)
-      } catch (loadError) {
-        setSimulationError(loadError.message)
-        setSimulating(false)
-      }
-    }, 5000)
-    return () => window.clearInterval(intervalId)
-  }, [machineId, simulating])
+    simulationScheduler.setRequest(() => api.simulateReading(machineId))
+  }, [machineId, simulationScheduler])
 
-  async function runSimulationOnce() {
-    try {
-      setSimulationError('')
-      await api.simulateReading(machineId)
-      setRefreshKey((key) => key + 1)
-    } catch (loadError) {
-      setSimulationError(loadError.message)
+  useEffect(() => {
+    simulationScheduler.mount()
+    return () => simulationScheduler.dispose()
+  }, [simulationScheduler])
+
+  useEffect(() => {
+    if (!simulating) return undefined
+    simulationScheduler.start()
+    return () => simulationScheduler.stop()
+  }, [machineId, simulating, simulationScheduler])
+
+  function toggleSimulation() {
+    if (simulating) {
+      simulationScheduler.stop()
+      setSimulating(false)
+      setSimulationNotice({
+        tone: 'neutral',
+        title: 'Simulation stopped',
+        message: 'Periodic sensor generation has stopped.',
+      })
+      return
     }
+    setSimulationNotice({
+      tone: 'neutral',
+      title: 'Simulation running',
+      message: 'A simulated reading will be generated every 5 seconds.',
+    })
+    setSimulating(true)
   }
 
   return (
@@ -92,15 +126,26 @@ export default function MachineDetailPage() {
         actions={
           <div className="header-action-group">
             <Link className="button button-secondary" to="/machines">← All machines</Link>
-            <button className="button button-secondary" type="button" onClick={runSimulationOnce}>Generate simulated reading</button>
-            <button className="button button-primary" type="button" onClick={() => setSimulating((value) => !value)}>
+            <button
+              className="button button-secondary"
+              type="button"
+              onClick={() => simulationScheduler.runOnce()}
+              disabled={simulationRequestPending}
+            >
+              {simulationRequestPending ? 'Generating reading…' : 'Generate simulated reading'}
+            </button>
+            <button className="button button-primary" type="button" onClick={toggleSimulation}>
               {simulating ? 'Stop simulation' : 'Start 5-second simulation'}
             </button>
             <button className="button button-secondary" type="button" onClick={() => setRefreshKey((key) => key + 1)} disabled={status === 'loading'}>↻ Refresh</button>
           </div>
         }
       />
-      {simulationError && <NoticeState title="Simulation could not run" tone="error">{simulationError}</NoticeState>}
+      {simulationNotice && (
+        <NoticeState title={simulationNotice.title} tone={simulationNotice.tone}>
+          {simulationNotice.message}
+        </NoticeState>
+      )}
       {error && <NoticeState title="Machine data could not be loaded" tone="error">{error}</NoticeState>}
 
       {latest ? (

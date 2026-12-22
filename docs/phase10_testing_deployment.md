@@ -10,6 +10,12 @@ The Analytics page uses application API data:
 - Stored anomaly flags
 - Active/completed work orders
 
+The dashboard reuses the authenticated `/api/v1/analytics/summary` endpoint for
+these aggregate counts and loads the machine registry separately for names and
+detail links. Counts are computed from the full repository data, not from the
+limited recent-record lists. The `latest_readings` field contains the latest
+stored reading for each registered machine and is used for charts and previews.
+
 The held-out Random Forest metrics and in-sample Isolation Forest summary are loaded from the existing report JSON artifacts. They are clearly labeled as benchmark or descriptive outputs.
 
 The maintenance report can be downloaded as CSV. The PDF view button invokes the browser print dialog, where the user can select **Save as PDF**.

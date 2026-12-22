@@ -35,13 +35,19 @@ export default function PredictionsPage() {
     return () => { active = false }
   }, [refreshKey])
 
+  function refreshPredictions() {
+    setStatus('loading')
+    setError('')
+    setRefreshKey((key) => key + 1)
+  }
+
   return (
     <>
       <PageHeader
         eyebrow="MODEL OUTPUT"
         title="AI failure prediction"
         description="Calibration-aware benchmark scores derived from stored sensor readings."
-        actions={<button className="button button-secondary" type="button" onClick={() => setRefreshKey((key) => key + 1)} disabled={status === 'loading'}>↻ Refresh</button>}
+        actions={<button className="button button-secondary" type="button" onClick={refreshPredictions} disabled={status === 'loading'}>↻ Refresh</button>}
       />
       <NoticeState title="Synthetic benchmark model score" tone="neutral">
         These values are sigmoid-calibrated AI4I benchmark estimates, not guaranteed real-world failure probabilities.

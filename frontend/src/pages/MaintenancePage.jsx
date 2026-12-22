@@ -13,6 +13,7 @@ export default function MaintenancePage() {
   const [items, setItems] = useState([])
   const [status, setStatus] = useState('loading')
   const [error, setError] = useState('')
+  const [successMessage, setSuccessMessage] = useState('')
   const [updating, setUpdating] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
 
@@ -37,10 +38,14 @@ export default function MaintenancePage() {
   }, [refreshKey])
 
   async function changeStatus(workOrderId, nextStatus) {
+    if (updating) return
     setUpdating(workOrderId)
     setError('')
+    setSuccessMessage('')
     try {
       await api.updateWorkOrder(workOrderId, nextStatus)
+      setSuccessMessage(`Work order ${workOrderId.slice(0, 8)} updated to ${nextStatus.replace('_', ' ')}.`)
+      setStatus('loading')
       setRefreshKey((key) => key + 1)
     } catch (updateError) {
       setError(updateError.message)
@@ -49,15 +54,22 @@ export default function MaintenancePage() {
     }
   }
 
+  function refreshWorkOrders() {
+    setStatus('loading')
+    setError('')
+    setRefreshKey((key) => key + 1)
+  }
+
   return (
     <>
       <PageHeader
         eyebrow="WORK MANAGEMENT"
         title="Maintenance management"
         description="View automated work orders and manage maintenance lifecycle status."
-        actions={<button className="button button-secondary" type="button" onClick={() => setRefreshKey((key) => key + 1)} disabled={status === 'loading'}>↻ Refresh</button>}
+        actions={<button className="button button-secondary" type="button" onClick={refreshWorkOrders} disabled={status === 'loading' || Boolean(updating)}>↻ Refresh</button>}
       />
       {error && <NoticeState title="Work orders could not be loaded or updated" tone="error">{error}</NoticeState>}
+      {successMessage && <NoticeState title="Work order updated" tone="success">{successMessage}</NoticeState>}
       <NoticeState title="Automatic creation is active" tone="neutral">
         A work order is created only when a model-estimated risk score meets or exceeds the configured threshold. A machine cannot have duplicate unresolved work orders.
       </NoticeState>
@@ -83,10 +95,10 @@ export default function MaintenancePage() {
                     <td>{formatDate(item.created_at)}</td>
                     <td>
                       {item.status === 'pending' && (
-                        <button className="table-action" type="button" disabled={updating === item.work_order_id} onClick={() => changeStatus(item.work_order_id, 'in_progress')}>Start</button>
+                        <button className="table-action" type="button" disabled={Boolean(updating)} onClick={() => changeStatus(item.work_order_id, 'in_progress')}>{updating === item.work_order_id ? 'Updating…' : 'Start'}</button>
                       )}
                       {item.status === 'in_progress' && (
-                        <button className="table-action" type="button" disabled={updating === item.work_order_id} onClick={() => changeStatus(item.work_order_id, 'completed')}>Complete</button>
+                        <button className="table-action" type="button" disabled={Boolean(updating)} onClick={() => changeStatus(item.work_order_id, 'completed')}>{updating === item.work_order_id ? 'Updating…' : 'Complete'}</button>
                       )}
                       {item.status === 'completed' && <span className="muted">Closed</span>}
                     </td>

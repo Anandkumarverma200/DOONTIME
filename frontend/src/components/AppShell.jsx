@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
-import { AnimatePresence, motion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import {
   Activity,
   BarChart3,
@@ -67,6 +67,26 @@ function ConnectionBadge() {
 export default function AppShell() {
   const { user, logout } = useAuth()
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const menuButtonRef = useRef(null)
+  const firstNavigationLinkRef = useRef(null)
+  const menuWasOpenRef = useRef(false)
+  const reduceMotion = useReducedMotion()
+
+  useEffect(() => {
+    if (!mobileNavOpen) {
+      if (menuWasOpenRef.current) menuButtonRef.current?.focus()
+      menuWasOpenRef.current = false
+      return undefined
+    }
+
+    menuWasOpenRef.current = true
+    firstNavigationLinkRef.current?.focus()
+    function closeOnEscape(event) {
+      if (event.key === 'Escape') setMobileNavOpen(false)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [mobileNavOpen])
 
   return (
     <div className="app-shell">
@@ -78,7 +98,7 @@ export default function AppShell() {
           onClick={() => setMobileNavOpen(false)}
         />
       )}
-      <aside className={`sidebar ${mobileNavOpen ? 'sidebar-open' : ''}`}>
+      <aside id="primary-sidebar" className={`sidebar ${mobileNavOpen ? 'sidebar-open' : ''}`}>
         <div className="brand-lockup">
           <div className="brand-mark" aria-hidden="true">
             <span />
@@ -97,6 +117,7 @@ export default function AppShell() {
           {navigation.map((item) => (
             <NavLink
               key={item.to}
+              ref={item.to === '/' ? firstNavigationLinkRef : undefined}
               to={item.to}
               end={item.end}
               className={({ isActive }) => `nav-link ${isActive ? 'nav-link-active' : ''}`}
@@ -122,8 +143,8 @@ export default function AppShell() {
               <strong>{user?.email || 'Operator'}</strong>
               <small>{user?.role || 'Authenticated user'}</small>
             </div>
-            <button type="button" className="logout-button" onClick={logout} title="Sign out">
-              <LogOut size={16} />
+              <button type="button" className="logout-button" onClick={logout} aria-label="Sign out">
+                <LogOut size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -132,10 +153,13 @@ export default function AppShell() {
       <div className="main-column">
         <header className="topbar">
           <button
+            ref={menuButtonRef}
             className="mobile-menu-button"
             type="button"
-            aria-label="Open navigation"
-            onClick={() => setMobileNavOpen(true)}
+            aria-label={mobileNavOpen ? 'Close navigation' : 'Open navigation'}
+            aria-expanded={mobileNavOpen}
+            aria-controls="primary-sidebar"
+            onClick={() => setMobileNavOpen((open) => !open)}
           >
             {mobileNavOpen ? <X size={20} /> : <Menu size={20} />}
           </button>
@@ -157,17 +181,17 @@ export default function AppShell() {
           <AnimatePresence mode="wait">
             <motion.div
               key={location.pathname}
-              initial={{ opacity: 0, y: 8 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.18 }}
+              exit={reduceMotion ? { opacity: 1, y: 0 } : { opacity: 0, y: -4 }}
+              transition={{ duration: reduceMotion ? 0 : 0.18 }}
             >
               <Outlet />
             </motion.div>
           </AnimatePresence>
           <footer className="app-footer">
             <span>DO0NTIME · Industrial reliability platform</span>
-            <span>Operational data only · No synthetic metrics displayed</span>
+            <span>Simulated readings are labeled · Model scores are estimates</span>
           </footer>
         </main>
       </div>

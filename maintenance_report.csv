@@ -1,0 +1,1 @@
+work_order_id,machine_id,prediction_id,failure_probability,risk_level,problem_description,recommended_action,status,created_at,updated_at

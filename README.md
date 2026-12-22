@@ -57,5 +57,6 @@ npm run build
 - [Phase 9 maintenance](docs/phase9_maintenance.md)
 - [Phase 10 analytics and deployment](docs/phase10_testing_deployment.md)
 - [Phase 11 final audit](docs/phase11_final_audit.md)
+- [Phase 11.2 frontend audit](docs/phase11_2_frontend_audit.md)
 
 Model scores are benchmark estimates and simulated readings are not live IoT measurements.
