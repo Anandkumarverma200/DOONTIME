@@ -1,6 +1,7 @@
 """Environment-backed MySQL and authentication settings."""
 
 from dataclasses import dataclass
+import math
 import os
 from typing import Mapping, Optional
 
@@ -96,7 +97,7 @@ class MaintenanceConfig:
             raise RuntimeError(
                 "DOONTIME_WORK_ORDER_THRESHOLD must be numeric."
             ) from error
-        if threshold < 0 or threshold > 1:
+        if not math.isfinite(threshold) or not 0 <= threshold <= 1:
             raise RuntimeError(
                 "DOONTIME_WORK_ORDER_THRESHOLD must be between 0 and 1."
             )

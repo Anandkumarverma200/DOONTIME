@@ -359,36 +359,62 @@ class MySQLRepository:
             connection.close()
 
     def add_work_order(self, work_order: dict[str, Any]) -> bool:
-        unresolved = self._query(
-            """
-            SELECT work_order_id
-            FROM maintenance_work_orders
-            WHERE machine_id = %s AND status != 'completed'
-            LIMIT 1
-            """,
-            (work_order["machine_id"],),
-            fetch_one=True,
-        )
-        if unresolved is not None:
-            return False
-        return self._insert(
-            """
-            INSERT INTO maintenance_work_orders (
-              work_order_id, machine_id, prediction_id, failure_probability,
-              risk_level, problem_description, recommended_action, status
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            (
-                work_order["work_order_id"],
-                work_order["machine_id"],
-                work_order["prediction_id"],
-                work_order["failure_probability"],
-                work_order["risk_level"],
-                work_order["problem_description"],
-                work_order["recommended_action"],
-                work_order["status"],
-            ),
-        )
+        connection = self._get_connection()
+        cursor = connection.cursor()
+        try:
+            cursor.execute(
+                "SELECT machine_id FROM machines WHERE machine_id = %s FOR UPDATE",
+                (work_order["machine_id"],),
+            )
+            cursor.fetchone()
+            cursor.execute(
+                """
+                SELECT work_order_id
+                FROM maintenance_work_orders
+                WHERE machine_id = %s AND status != 'completed'
+                LIMIT 1
+                FOR UPDATE
+                """,
+                (work_order["machine_id"],),
+            )
+            if cursor.fetchone() is not None:
+                connection.rollback()
+                return False
+
+            cursor.execute(
+                """
+                INSERT INTO maintenance_work_orders (
+                  work_order_id, machine_id, prediction_id, failure_probability,
+                  risk_level, problem_description, recommended_action, status
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    work_order["work_order_id"],
+                    work_order["machine_id"],
+                    work_order["prediction_id"],
+                    work_order["failure_probability"],
+                    work_order["risk_level"],
+                    work_order["problem_description"],
+                    work_order["recommended_action"],
+                    work_order["status"],
+                ),
+            )
+            connection.commit()
+            return True
+        except IntegrityError as error:
+            connection.rollback()
+            if error.errno == 1062:
+                return False
+            raise
+        except mysql.connector.Error:
+            connection.rollback()
+            raise
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            cursor.close()
+            connection.close()
 
     def list_work_orders(
         self,
