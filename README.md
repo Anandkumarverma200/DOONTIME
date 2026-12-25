@@ -58,5 +58,30 @@ npm run build
 - [Phase 10 analytics and deployment](docs/phase10_testing_deployment.md)
 - [Phase 11 final audit](docs/phase11_final_audit.md)
 - [Phase 11.2 frontend audit](docs/phase11_2_frontend_audit.md)
+- [Phase 11.6 live environment verification](docs/phase11_6_live_environment_verification.md)
+- [Phase 11.7 final closure report](docs/phase11_7_final_closure_report.md)
+- [Phase 11.8 controlled Windows live verification](docs/phase11_8_controlled_windows_live_verification.md)
+- [Consolidated Phase 11 completion report](docs/phase11_completion_report.md)
+- [Phase 11 server-side token revocation remediation](docs/phase11_server_side_token_revocation_remediation.md)
+- [Phase 11 logout failure handling remediation](docs/phase11_logout_failure_handling_remediation.md)
+- [Phase 11 MySQL and concurrency verification](docs/phase11_mysql_concurrency_verification.md)
+- [Phase 11 SQL final closure report](docs/phase11_sql_final_closure_report.md)
+
+## Master roadmap status
+
+- Phases 1–10: Implemented.
+- Phase 11.1: Implementation and isolated verification complete; live concurrency remains separate.
+- Phase 11.2: Partially complete; live frontend evidence is consolidated in Phase 11.8.
+- Phase 11.3: Complete.
+- Phase 11.4: Partially complete; live database integrity evidence is consolidated in Phase 11.8.
+- Phase 11.5: Partially complete; controlled live browser/API evidence is consolidated in Phase 11.8.
+- Phase 11.6: Partially complete; environment limitations are preserved.
+- Phase 11.7: Partial/remediation required; evidence consolidated.
+- Phase 11.8: **Complete with documented limitations**.
+- Server-side token revocation remediation: **Implementation complete and isolated tests pass**; manual MySQL migration and live MySQL restart/multi-worker verification remain.
+- Logout failure handling: **High-severity finding resolved**; failed or unavailable logout requests preserve credentials and display an unconfirmed-revocation warning.
+- Isolated MySQL/transaction concurrency verification: **Blocked**; credentials or an approved isolated test account are required. No existing database was touched.
+- Entire Phase 11: **Partially complete – live verification and production-control decisions remain**.
+- Phase 12: Not started.
 
 Model scores are benchmark estimates and simulated readings are not live IoT measurements.

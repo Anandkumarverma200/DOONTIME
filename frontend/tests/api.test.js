@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
 import { api, getAccessToken, setAccessToken } from '../src/services/api.js'
 import { clearStoredCredentials, storeUser } from '../src/context/auth-storage.js'
+import { isConfirmedLogout, logoutFailureMessage } from '../src/context/auth-context.js'
 
 const originalFetch = globalThis.fetch
 const originalSessionStorage = globalThis.sessionStorage
@@ -152,4 +153,65 @@ test('manual logout clears the token and cached user', () => {
 
   assert.equal(getAccessToken(), null)
   assert.equal(sessionStorage.getItem('doontime.user'), null)
+})
+
+test('server logout uses the current bearer token', async () => {
+  setAccessToken('logout-token')
+  globalThis.fetch = async (_url, options) => {
+    assert.equal(options.method, 'POST')
+    assert.equal(options.headers.get('Authorization'), 'Bearer logout-token')
+    return jsonResponse(200, { revoked: true })
+  }
+
+  const response = await api.logout()
+
+  assert.equal(response.revoked, true)
+  assert.equal(getAccessToken(), 'logout-token')
+  assert.deepEqual(events, [])
+})
+
+test('logout backend error does not clear credentials or emit unauthorized', async () => {
+  setAccessToken('logout-token')
+  storeUser({ user_id: 'user-1' })
+  globalThis.fetch = async () => jsonResponse(500, {
+    error: { code: 'internal_server_error', message: 'Temporary failure' },
+  })
+
+  await assert.rejects(api.logout(), { status: 500 })
+
+  assert.equal(getAccessToken(), 'logout-token')
+  assert.equal(sessionStorage.getItem('doontime.user'), JSON.stringify({ user_id: 'user-1' }))
+  assert.deepEqual(events, [])
+})
+
+test('logout backend unavailable does not clear credentials', async () => {
+  setAccessToken('logout-token')
+  storeUser({ user_id: 'user-1' })
+  globalThis.fetch = async () => {
+    throw new TypeError('Network unavailable')
+  }
+
+  await assert.rejects(api.logout(), { status: 0, code: 'network_error' })
+
+  assert.equal(getAccessToken(), 'logout-token')
+  assert.equal(sessionStorage.getItem('doontime.user'), JSON.stringify({ user_id: 'user-1' }))
+  assert.deepEqual(events, [])
+})
+
+test('logout failure messages accurately warn that revocation is not confirmed', () => {
+  assert.match(
+    logoutFailureMessage({ status: 0, code: 'network_error' }),
+    /backend is unavailable/,
+  )
+  assert.match(
+    logoutFailureMessage({ status: 500 }),
+    /may still be valid until it expires/,
+  )
+})
+
+test('only an explicit revoked true response confirms logout', () => {
+  assert.equal(isConfirmedLogout({ revoked: true }), true)
+  assert.equal(isConfirmedLogout({ revoked: false }), false)
+  assert.equal(isConfirmedLogout({}), false)
+  assert.equal(isConfirmedLogout(null), false)
 })

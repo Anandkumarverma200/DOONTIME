@@ -15,6 +15,7 @@ class InMemoryRepository:
         self._work_orders: dict[str, dict[str, Any]] = {}
         self._users_by_id: dict[str, dict[str, Any]] = {}
         self._user_ids_by_email: dict[str, str] = {}
+        self._revoked_tokens: dict[str, dict[str, Any]] = {}
         self._lock = RLock()
 
     @property
@@ -224,3 +225,15 @@ class InMemoryRepository:
     def count_users(self) -> int:
         with self._lock:
             return len(self._users_by_id)
+
+    def revoke_token(self, token_id: str, user_id: str, expires_at: str) -> None:
+        with self._lock:
+            self._revoked_tokens[token_id] = {
+                "token_id": token_id,
+                "user_id": user_id,
+                "expires_at": expires_at,
+            }
+
+    def is_token_revoked(self, token_id: str) -> bool:
+        with self._lock:
+            return token_id in self._revoked_tokens

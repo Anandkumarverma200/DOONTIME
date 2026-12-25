@@ -48,7 +48,7 @@ async function fetchWithTimeout(url, options) {
 }
 
 function handleUnauthorized(path, status) {
-  if (status === 401 && path !== '/auth/login') {
+  if (status === 401 && path !== '/auth/login' && path !== '/auth/logout') {
     clearAccessToken()
     window.dispatchEvent(new Event('doontime:unauthorized'))
   }
@@ -118,6 +118,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     }),
+  logout: () => request('/auth/logout', { method: 'POST' }),
   currentUser: () => request('/auth/me'),
   machines: () => request('/machines'),
   machine: (machineId) => request(`/machines/${encodeURIComponent(machineId)}`),

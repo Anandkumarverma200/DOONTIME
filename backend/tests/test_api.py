@@ -314,6 +314,64 @@ class MachineApiTests(unittest.TestCase):
         self.assertEqual(missing.json["error"]["code"], "authentication_required")
         self.assertEqual(invalid.status_code, 401)
 
+    def test_logout_revokes_session_and_new_session_survives_app_recreation(self):
+        first_login = self.client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "admin@example.com",
+                "password": "a-long-test-password-123",
+            },
+        )
+        first_token = first_login.json["access_token"]
+        first_headers = {"Authorization": f"Bearer {first_token}"}
+
+        authenticated = self.client.get("/api/v1/auth/me", headers=first_headers)
+        logout = self.client.post("/api/v1/auth/logout", headers=first_headers)
+        revoked = self.client.get("/api/v1/auth/me", headers=first_headers)
+
+        self.assertEqual(first_login.status_code, 200)
+        self.assertEqual(authenticated.status_code, 200)
+        self.assertEqual(logout.status_code, 200)
+        self.assertTrue(logout.json["revoked"])
+        self.assertEqual(revoked.status_code, 401)
+        self.assertEqual(revoked.json["error"]["code"], "invalid_token")
+
+        second_login = self.client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "admin@example.com",
+                "password": "a-long-test-password-123",
+            },
+        )
+        second_headers = {
+            "Authorization": f"Bearer {second_login.json['access_token']}"
+        }
+        self.assertEqual(second_login.status_code, 200)
+        self.assertNotEqual(first_token, second_login.json["access_token"])
+
+        recreated_app = create_app(
+            repository=self.repository,
+            auth_config=AuthConfig(
+                "test-only-secret-key-with-at-least-32-bytes",
+                3600,
+            ),
+        )
+        recreated_app.config["TESTING"] = True
+        recreated_client = recreated_app.test_client()
+
+        old_after_recreate = recreated_client.get(
+            "/api/v1/auth/me",
+            headers=first_headers,
+        )
+        new_after_recreate = recreated_client.get(
+            "/api/v1/auth/me",
+            headers=second_headers,
+        )
+
+        self.assertEqual(old_after_recreate.status_code, 401)
+        self.assertEqual(new_after_recreate.status_code, 200)
+        self.assertEqual(new_after_recreate.json["user"]["role"], "admin")
+
     def test_expired_bearer_token_is_rejected(self):
         auth_manager = AuthManager(
             AuthConfig("test-expiration-secret-key-32-plus-bytes", 1)

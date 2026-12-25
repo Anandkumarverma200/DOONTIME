@@ -2,7 +2,10 @@
 
 import logging
 from functools import wraps
+import hashlib
 import re
+import time
+from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -86,7 +89,13 @@ class AuthManager:
         return self._token_ttl_seconds
 
     def issue_token(self, user: dict[str, Any]) -> str:
-        return self._serializer.dumps({"sub": user["user_id"]})
+        now = int(time.time())
+        return self._serializer.dumps({
+            "sub": user["user_id"],
+            "jti": uuid4().hex,
+            "iat": now,
+            "exp": now + self._token_ttl_seconds,
+        })
 
     def authenticate(
         self,
@@ -106,7 +115,15 @@ class AuthManager:
         token = self.issue_token(user)
         return public_user(user), token
 
-    def user_from_token(self, repository, token: str) -> dict[str, Any]:
+    @staticmethod
+    def token_id(jti: str) -> str:
+        return hashlib.sha256(jti.encode("ascii")).hexdigest()
+
+    def token_context(
+        self,
+        repository,
+        token: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         try:
             claims = self._serializer.loads(
                 token,
@@ -115,10 +132,37 @@ class AuthManager:
         except (BadSignature, SignatureExpired) as error:
             raise ApiError(401, "invalid_token", "Bearer token is invalid or expired.") from error
         user_id = claims.get("sub") if isinstance(claims, dict) else None
+        jti = claims.get("jti") if isinstance(claims, dict) else None
+        expires_at = claims.get("exp") if isinstance(claims, dict) else None
+        if not isinstance(user_id, str) or not isinstance(jti, str):
+            raise ApiError(401, "invalid_token", "Bearer token is invalid or expired.")
+        if not isinstance(expires_at, int) or expires_at <= int(time.time()):
+            raise ApiError(401, "invalid_token", "Bearer token is invalid or expired.")
+        token_id = self.token_id(jti)
+        if repository.is_token_revoked(token_id):
+            raise ApiError(401, "invalid_token", "Bearer token is invalid or expired.")
         user = repository.get_user_by_id(user_id) if isinstance(user_id, str) else None
         if not user or not user["is_active"]:
             raise ApiError(401, "invalid_token", "Bearer token is invalid or expired.")
-        return public_user(user)
+        context = {
+            "token_id": token_id,
+            "user_id": user_id,
+            "expires_at": datetime.fromtimestamp(expires_at, tz=timezone.utc)
+            .replace(tzinfo=None)
+            .strftime("%Y-%m-%d %H:%M:%S.%f"),
+        }
+        return public_user(user), context
+
+    def user_from_token(self, repository, token: str) -> dict[str, Any]:
+        user, _ = self.token_context(repository, token)
+        return user
+
+    def revoke_token(self, repository, context: dict[str, Any]) -> None:
+        repository.revoke_token(
+            context["token_id"],
+            context["user_id"],
+            context["expires_at"],
+        )
 
 
 def require_auth(auth_manager: AuthManager, repository):
@@ -135,7 +179,10 @@ def require_auth(auth_manager: AuthManager, repository):
                 )
                 return jsonify({"error": {"code": error.code, "message": error.message}}), 401
             try:
-                g.current_user = auth_manager.user_from_token(repository, token.strip())
+                g.current_user, g.token_context = auth_manager.token_context(
+                    repository,
+                    token.strip(),
+                )
             except ApiError as error:
                 return jsonify(
                     {"error": {"code": error.code, "message": error.message}}

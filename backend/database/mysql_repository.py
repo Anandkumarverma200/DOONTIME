@@ -577,3 +577,21 @@ class MySQLRepository:
     def count_users(self) -> int:
         row = self._query("SELECT COUNT(*) AS user_count FROM users", fetch_one=True)
         return int(row["user_count"])
+
+    def revoke_token(self, token_id: str, user_id: str, expires_at: str) -> None:
+        self._write(
+            """
+            INSERT INTO revoked_tokens (token_id, user_id, expires_at)
+            VALUES (%s, %s, %s)
+            ON DUPLICATE KEY UPDATE revoked_at = revoked_at
+            """,
+            (token_id, user_id, expires_at),
+        )
+
+    def is_token_revoked(self, token_id: str) -> bool:
+        row = self._query(
+            "SELECT 1 AS revoked FROM revoked_tokens WHERE token_id = %s",
+            (token_id,),
+            fetch_one=True,
+        )
+        return row is not None

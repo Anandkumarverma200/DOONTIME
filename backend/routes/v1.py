@@ -134,6 +134,12 @@ def create_v1_blueprint(
     def current_user():
         return jsonify({"user": g.current_user})
 
+    @blueprint.post("/auth/logout")
+    @authenticated
+    def logout():
+        auth_manager.revoke_token(repository, g.token_context)
+        return jsonify({"revoked": True})
+
     @blueprint.post("/users")
     @authenticated
     @require_admin

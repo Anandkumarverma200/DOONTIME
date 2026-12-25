@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AuthContext } from './auth-context'
+import { AuthContext, isConfirmedLogout, logoutFailureMessage } from './auth-context'
 import { api, getAccessToken, setAccessToken } from '../services/api'
 import {
   clearStoredCredentials,
@@ -13,6 +13,9 @@ export function AuthProvider({ children }) {
     () => getAccessToken() ? 'checking' : 'unauthenticated',
   )
   const [sessionError, setSessionError] = useState('')
+  const [logoutError, setLogoutError] = useState('')
+  const [logoutInProgress, setLogoutInProgress] = useState(false)
+  const logoutInProgressRef = useRef(false)
   const validationId = useRef(0)
 
   const validateSession = useCallback(async () => {
@@ -79,6 +82,7 @@ export function AuthProvider({ children }) {
   async function login(email, password) {
     validationId.current += 1
     setSessionError('')
+    setLogoutError('')
     const response = await api.login(email, password)
     setAccessToken(response.access_token)
     storeUser(response.user)
@@ -87,12 +91,31 @@ export function AuthProvider({ children }) {
     return response.user
   }
 
-  function logout() {
+  async function logout() {
+    if (logoutInProgressRef.current) {
+      return { confirmed: false, duplicate: true }
+    }
+    logoutInProgressRef.current = true
+    setLogoutInProgress(true)
+    setLogoutError('')
     validationId.current += 1
-    clearStoredCredentials()
-    setUser(null)
-    setSessionError('')
-    setSessionStatus('unauthenticated')
+    try {
+      const response = await api.logout()
+      if (!isConfirmedLogout(response)) {
+        throw new Error('The server did not confirm token revocation.')
+      }
+      clearStoredCredentials()
+      setUser(null)
+      setSessionError('')
+      setSessionStatus('unauthenticated')
+      return { confirmed: true }
+    } catch (error) {
+      setLogoutError(logoutFailureMessage(error))
+      return { confirmed: false }
+    } finally {
+      logoutInProgressRef.current = false
+      setLogoutInProgress(false)
+    }
   }
 
   const checkingSession = sessionStatus === 'checking'
@@ -104,9 +127,11 @@ export function AuthProvider({ children }) {
       checkingSession,
       sessionStatus,
       sessionError,
+      logoutError,
+      logoutInProgress,
       retrySessionValidation,
     }),
-    [user, checkingSession, sessionStatus, sessionError, retrySessionValidation],
+    [user, checkingSession, sessionStatus, sessionError, logoutError, logoutInProgress, retrySessionValidation],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

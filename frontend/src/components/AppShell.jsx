@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../hooks/useAuth'
 import { api } from '../services/api'
+import { NoticeState } from './NoticeState'
 
 const navigation = [
   { to: '/', label: 'Dashboard', Icon: LayoutDashboard, end: true },
@@ -65,7 +66,7 @@ function ConnectionBadge() {
 }
 
 export default function AppShell() {
-  const { user, logout } = useAuth()
+  const { user, logout, logoutError, logoutInProgress } = useAuth()
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const menuButtonRef = useRef(null)
   const firstNavigationLinkRef = useRef(null)
@@ -143,7 +144,13 @@ export default function AppShell() {
               <strong>{user?.email || 'Operator'}</strong>
               <small>{user?.role || 'Authenticated user'}</small>
             </div>
-              <button type="button" className="logout-button" onClick={logout} aria-label="Sign out">
+              <button
+                type="button"
+                className="logout-button"
+                onClick={logout}
+                aria-label="Sign out"
+                disabled={logoutInProgress}
+              >
                 <LogOut size={16} aria-hidden="true" />
             </button>
           </div>
@@ -178,6 +185,24 @@ export default function AppShell() {
         </header>
 
         <main className="main-content">
+          {logoutError && (
+            <NoticeState
+              title="Logout not confirmed"
+              tone="error"
+              action={
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={logout}
+                  disabled={logoutInProgress}
+                >
+                  Retry server logout
+                </button>
+              }
+            >
+              {logoutError}
+            </NoticeState>
+          )}
           <AnimatePresence mode="wait">
             <motion.div
               key={location.pathname}
